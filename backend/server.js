@@ -7,6 +7,8 @@
   const http = require('http');
   const { Server } = require('socket.io');
   const { nanoid } = await import('nanoid');
+  const encounterStore = require('./db/encounters');
+
 
   const app = express();
   const server = http.createServer(app);
@@ -21,14 +23,12 @@
 
   // Mount the catalog API
   app.use("/api/catalog", require("./routes/catalogRoutes"));
+  app.use("/api/monsters", require("./routes/monsterRoutes"));
 
   // REMOVE this (it starts a second server and prints wrong port)
   // app.listen(3000, () => console.log("Server running on :3000"));
 
-  // ---- In-memory store ----
-  const encounters = {};
-
-  const makeCode = () => nanoid(4).toUpperCase();
+  const makeCode = () => nanoid(6).toUpperCase();
   const makeId = () => nanoid(8);
   const makeToken = () => nanoid(24);
 
@@ -42,13 +42,12 @@
     const dmPassHash = await bcrypt.hash(dmPass, 10);
     const dmToken = makeToken();
 
-    encounters[id] = {
-      id, code, dmPassHash, dmToken,
-      round: 1,
-      turnIndex: 0,
-      creatures: [],
-      claims: {}
-    };
+    encounterStore.createEncounter({
+      id,
+      code,
+      dmPassHash,
+      dmToken,
+    });
 
     res.json({ id, code, dmToken });
   });
@@ -56,24 +55,27 @@
   app.post('/api/encounter/:id/unlock', async (req, res) => {
     const { id } = req.params;
     const { dmPass } = req.body || {};
-    const enc = encounters[id];
+    const enc = encounterStore.getEncounter(id);
     if (!enc) return res.status(404).json({ error: 'not found' });
     const ok = await bcrypt.compare(dmPass || '', enc.dmPassHash);
     if (!ok) return res.status(401).json({ error: 'bad pass' });
-    enc.dmToken = makeToken();
-    res.json({ dmToken: enc.dmToken, code: enc.code });
+    const dmToken = makeToken();
+
+    encounterStore.updateDmToken(id, dmToken);
+
+    res.json({ dmToken, code: enc.code });
   });
 
   app.get('/api/encounter/:id', (req, res) => {
     const { id } = req.params;
-    const enc = encounters[id];
+    const enc = encounterStore.getEncounter(id);
     if (!enc) return res.status(404).json({ error: 'not found' });
     res.json(snapshot(enc));
   });
 
   app.get('/api/encounter/code/:code', (req, res) => {
     const { code } = req.params;
-    const enc = Object.values(encounters).find(e => e.code === code.toUpperCase());
+    const enc = encounterStore.getEncounterByCode(code);
     if (!enc) return res.status(404).json({ error: 'not found' });
     res.json(snapshot(enc));
   });
@@ -81,11 +83,12 @@
   app.post('/api/encounter/:id/creatures', (req, res) => {
     const { id } = req.params;
     const { dmToken, creatures } = req.body || {};
-    const enc = encounters[id];
+
+    const enc = encounterStore.getEncounter(id);
     if (!enc) return res.status(404).json({ error: 'not found' });
     if (dmToken !== enc.dmToken) return res.status(401).json({ error: 'unauthorized' });
 
-    enc.creatures = (creatures || []).map((c) => ({
+    const normalizedCreatures = (creatures || []).map((c) => ({
       id: c.id || makeId(),
       name: c.name,
       type: c.type || 'PC',
@@ -97,25 +100,43 @@
       conditions: Array.isArray(c.conditions) ? c.conditions : []
     })).sort((a, b) => (b.initiative ?? 0) - (a.initiative ?? 0));
 
-    io.to('enc:' + id).emit('encounter:state', snapshot(enc));
-    res.json({ ok: true, count: enc.creatures.length });
+    encounterStore.replaceCreatures(id, normalizedCreatures);
+
+    const updatedEnc = encounterStore.getEncounter(id);
+
+    io.to('enc:' + id).emit('encounter:state', snapshot(updatedEnc));
+    res.json({ ok: true, count: updatedEnc.creatures.length });
   });
 
   app.post('/api/encounter/:id/join', (req, res) => {
     const { id } = req.params;
     const { code, creatureId, playerName } = req.body || {};
-    const enc = encounters[id];
+    const enc = encounterStore.getEncounter(id);
     if (!enc) return res.status(404).json({ error: 'not found' });
-    if (!code || code !== enc.code) return res.status(401).json({ error: 'bad code' });
+    if (!code || code.toUpperCase() !== enc.code) {
+      return res.status(401).json({ error: 'bad code' });
+    }
 
     const creature = enc.creatures.find(c => c.id === creatureId);
     if (!creature) return res.status(400).json({ error: 'creature not found' });
-    if (enc.claims[creatureId]) return res.status(409).json({ error: 'already claimed' });
 
     const playerToken = makeToken();
-    enc.claims[creatureId] = { playerName: playerName || 'Player', playerToken };
+    encounterStore.claimCreature(
+      id,
+      creatureId,
+      playerName || "Player",
+      playerToken
+    );
 
-    io.to('enc:' + id).emit('creature:claim', { creatureId, playerName: playerName || 'Player' });
+    const updatedEnc = encounterStore.getEncounter(id);
+
+    io.to('enc:' + id).emit('creature:claim', {
+      creatureId,
+      playerName: playerName || 'Player'
+    });
+
+    io.to('enc:' + id).emit('encounter:state', snapshot(updatedEnc));
+
     res.json({ encounterId: id, playerToken });
   });
 
@@ -147,7 +168,7 @@
     const encounterId = socket.handshake.auth?.encounterId;
     const token = socket.handshake.auth?.token;
 
-    const enc = encounterId ? encounters[encounterId] : null;
+    const enc = encounterId ? encounterStore.getEncounter(encounterId) : null;
     if (!enc) return socket.disconnect(true);
 
     let allowedCreatureIds = new Set();
@@ -166,50 +187,108 @@
 
     socket.emit('encounter:state', snapshot(enc));
 
-    socket.on('creature:update', ({ creatureId, patch }) => {
-      const c = enc.creatures.find(x => x.id === creatureId);
+    socket.on('creature:update', ({ creatureId, patch } = {}) => {
+      if (!creatureId || !patch || typeof patch !== 'object') return;
+      const latestEnc = encounterStore.getEncounter(encounterId);
+      if (!latestEnc) return;
+
+      const c = latestEnc.creatures.find(x => x.id === creatureId);
       if (!c) return;
+
       if (role === 'player' && !allowedCreatureIds.has(creatureId)) return;
 
-      // Update server-side copy safely
+      const cleanPatch = {};
+
       if (typeof patch.current_hp === 'number') {
-        c.current_hp = Math.max(0, Math.min(patch.current_hp, c.total_hp));
-      }
-      if (typeof patch.temp_hp === 'number') {
-        c.temp_hp = Math.max(0, patch.temp_hp);
-      }
-      if (Array.isArray(patch.conditions)) {
-        c.conditions = patch.conditions;
+        cleanPatch.current_hp = Math.max(0, Math.min(patch.current_hp, c.total_hp));
       }
 
-      // ✅ Broadcast to *all* clients (including sender)
+      if (typeof patch.temp_hp === 'number') {
+        cleanPatch.temp_hp = Math.max(0, patch.temp_hp);
+      }
+
+      if (Array.isArray(patch.conditions)) {
+        cleanPatch.conditions = patch.conditions;
+      }
+
+      if (typeof patch.initiative === 'number') {
+        cleanPatch.initiative = patch.initiative;
+      }
+
+      encounterStore.updateCreaturePatch(encounterId, creatureId, cleanPatch);
+
+      const updatedEnc = encounterStore.getEncounter(encounterId);
+      const updatedCreature = updatedEnc.creatures.find(x => x.id === creatureId);
+      if (!updatedCreature) return;
+
       io.to(room).emit('creature:update', {
         creatureId,
         patch: {
-          current_hp: c.current_hp,
-          temp_hp: c.temp_hp,
-          conditions: c.conditions,
+          current_hp: updatedCreature.current_hp,
+          temp_hp: updatedCreature.temp_hp,
+          conditions: updatedCreature.conditions,
+          initiative: updatedCreature.initiative,
         },
       });
 
-      // Optional: also keep DM state snapshot fresh for re-sync
-      io.to(room).emit('encounter:state', snapshot(enc));
+      io.to(room).emit('encounter:state', snapshot(updatedEnc));
     });
 
     socket.on('turn:next', () => {
       if (role !== 'dm') return;
-      const len = enc.creatures.length || 1;
-      enc.turnIndex = (enc.turnIndex + 1) % len;
-      if (enc.turnIndex === 0) enc.round += 1;
-      io.to(room).emit('turn:state', { round: enc.round, turnIndex: enc.turnIndex });
-    });
 
+      const latestEnc = encounterStore.getEncounter(encounterId);
+      if (!latestEnc) return;
+
+      const len = latestEnc.creatures.length || 1;
+
+      let nextTurnIndex = (latestEnc.turnIndex + 1) % len;
+      let nextRound = latestEnc.round;
+
+      if (nextTurnIndex === 0) {
+        nextRound += 1;
+      }
+
+      encounterStore.updateTurn(encounterId, {
+        round: nextRound,
+        turnIndex: nextTurnIndex,
+      });
+
+      io.to(room).emit('turn:state', {
+        round: nextRound,
+        turnIndex: nextTurnIndex,
+      });
+
+      const updatedEnc = encounterStore.getEncounter(encounterId);
+      io.to(room).emit('encounter:state', snapshot(updatedEnc));
+    });
     socket.on('turn:prev', () => {
       if (role !== 'dm') return;
-      const len = enc.creatures.length || 1;
-      enc.turnIndex = (enc.turnIndex - 1 + len) % len;
-      if (enc.turnIndex === len - 1) enc.round = Math.max(1, enc.round - 1);
-      io.to(room).emit('turn:state', { round: enc.round, turnIndex: enc.turnIndex });
+
+      const latestEnc = encounterStore.getEncounter(encounterId);
+      if (!latestEnc) return;
+
+      const len = latestEnc.creatures.length || 1;
+
+      let prevTurnIndex = (latestEnc.turnIndex - 1 + len) % len;
+      let prevRound = latestEnc.round;
+
+      if (prevTurnIndex === len - 1) {
+        prevRound = Math.max(1, prevRound - 1);
+      }
+
+      encounterStore.updateTurn(encounterId, {
+        round: prevRound,
+        turnIndex: prevTurnIndex,
+      });
+
+      io.to(room).emit('turn:state', {
+        round: prevRound,
+        turnIndex: prevTurnIndex,
+      });
+
+      const updatedEnc = encounterStore.getEncounter(encounterId);
+      io.to(room).emit('encounter:state', snapshot(updatedEnc));
     });
   });
 

@@ -5,6 +5,10 @@ import CreatureForm from "./CreatureForm";
 import CreatureList from "./CreatureList";
 import RunInitiative from "./RunInitiative";
 
+const API_BASE =
+  process.env.REACT_APP_API_BASE ||
+  (window.location.port === "3001" ? "http://localhost:3000" : "");
+
 // Safe helpers
 const stripSuffix = (name) => (name || "").trim().replace(/\s*-\s*\d+$/, "");
 const hasSuffix = (name) => /-\d+$/.test(name || "");
@@ -27,7 +31,7 @@ export default function InitiativeTracker() {
   const socket = useMemo(() => {
     if (!encounterId || !dmToken) return null;
 
-    const s = io({
+    const s = io(API_BASE || window.location.origin, {
       autoConnect: false,
       path: "/socket.io", // explicitly set path
       transports: ["websocket", "polling"], // fallback to polling
@@ -150,9 +154,14 @@ export default function InitiativeTracker() {
                   conditions: Array.isArray(patch.conditions)
                     ? patch.conditions
                     : c.conditions,
+                  initiative:
+                    typeof patch.initiative === "number"
+                      ? patch.initiative
+                      : c.initiative,
                 }
               : c
           )
+          .sort((a, b) => (b.initiative ?? 0) - (a.initiative ?? 0))
       );
     });
 
@@ -200,6 +209,53 @@ export default function InitiativeTracker() {
     });
   };
 
+  const addAllPCs = (pcRows) => {
+    if (!Array.isArray(pcRows) || pcRows.length === 0) return;
+
+    setCreatures((prev) => {
+      const next = prev.filter(Boolean).slice();
+
+      const existingNames = new Set(
+        next
+          .filter((c) => c.type === "PC")
+          .map((c) => stripSuffix(c.name).toLowerCase())
+      );
+
+      for (const pc of pcRows) {
+        const name = (pc.name || "").trim();
+        if (!name) continue;
+
+        const key = name.toLowerCase();
+
+        // Avoid adding the same PC twice.
+        if (existingNames.has(key)) continue;
+
+        const hp = Math.max(1, Number(pc.default_health ?? 1));
+
+        next.push({
+          id: uid(),
+          name,
+          type: "PC",
+          alignment: "Good",
+          initiative: 0,
+          totalHealth: hp,
+          health: hp,
+          tempHP: 0,
+          conditions: [],
+        });
+
+        existingNames.add(key);
+      }
+
+      const cleaned = next
+        .filter(Boolean)
+        .sort((a, b) => (b.initiative ?? 0) - (a.initiative ?? 0));
+
+      scheduleServerSync(cleaned);
+      return cleaned;
+    });
+  };
+
   const handleRemove = (id) => {
     setCreatures((prev) => {
       const next = prev.filter((c) => c.id !== id);
@@ -230,9 +286,11 @@ export default function InitiativeTracker() {
       current_hp: c.health ?? 0,
       temp_hp: c.tempHP ?? 0,
       conditions: Array.isArray(c.conditions) ? c.conditions : [],
+      monster_index: c.monsterIndex ?? c.monster_index ?? null,
+      challenge_rating: c.challenge_rating ?? null,
     }));
 
-    fetch(`/api/encounter/${encounterId}/creatures`, {
+    fetch(`${API_BASE}/api/encounter/${encounterId}/creatures`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ dmToken, creatures: payload }),
@@ -263,7 +321,10 @@ export default function InitiativeTracker() {
         <div style={styles.section}>
           {/* Make embedded components readable on dark background */}
           <div style={styles.formChrome}>
-            <CreatureForm addCreatures={addCreatures} />
+            <CreatureForm
+              addCreatures={addCreatures}
+              addAllPCs={addAllPCs}
+            />
           </div>
         </div>
 

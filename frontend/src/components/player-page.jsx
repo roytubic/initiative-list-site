@@ -10,6 +10,10 @@ const CONDITIONS = [
   "Exhaustion lvl 4","Exhaustion lvl 5"
 ];
 
+const API_BASE =
+  process.env.REACT_APP_API_BASE ||
+  (window.location.port === "3001" ? "http://localhost:3000" : "");
+
 const NEG = Array.from({ length: 100 }, (_, i) => -100 + i); // -100..-1
 const POS = Array.from({ length: 100 }, (_, i) => i + 1);     // 1..100
 const AMOUNTS = [...NEG, ...POS];
@@ -284,7 +288,27 @@ export default function PlayerPage() {
   const [encounter, setEncounter] = useState(null);   // snapshot from backend
   const [playerToken, setPlayerToken] = useState(null);
   const [myCreatureId, setMyCreatureId] = useState(null);
+  const [initiativeInput, setInitiativeInput] = useState("");
   const [me, setMe] = useState(null);                 // live creature state
+  
+  useEffect(() => {
+    if (!me) return;
+    setInitiativeInput(String(me.initiative ?? 0));
+  }, [me?.id]);
+
+  const submitInitiative = () => {
+    if (!socket || !me?.id) return;
+
+    const value = Number(initiativeInput);
+    if (!Number.isFinite(value)) return;
+
+    socket.emit("creature:update", {
+      creatureId: me.id,
+      patch: {
+        initiative: value,
+      },
+    });
+  };
 
   const [amount, setAmount] = useState(1);            // heal/damage (+/-)
   const [tempAmount, setTempAmount] = useState(1);    // temp +N
@@ -301,7 +325,8 @@ export default function PlayerPage() {
   // Socket
   const socket = useMemo(() => {
     if (!encounter?.id || !playerToken) return null;
-    return io(window.location.origin, {
+
+    return io(API_BASE || window.location.origin, {
       path: "/socket.io",
       autoConnect: false,
       auth: {
@@ -315,7 +340,7 @@ export default function PlayerPage() {
   // Join by code -> load encounter snapshot
   const joinEncounter = async () => {
     const joinCode = code.trim().toUpperCase();
-    const resp = await fetch(`/api/encounter/code/${encodeURIComponent(joinCode)}`);
+    const resp = await fetch(`${API_BASE}/api/encounter/code/${encodeURIComponent(joinCode)}`);
     if (!resp.ok) {
       const text = await resp.text();
       alert(`Join failed (${resp.status}): ${text}`);
@@ -328,7 +353,7 @@ export default function PlayerPage() {
 
   // Claim a PC (only once)
   const claimCreature = async (creatureId) => {
-    const resp = await fetch(`/api/encounter/${encounter.id}/join`, {
+    const resp = await fetch(`${API_BASE}/api/encounter/${encounter.id}/join`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -506,48 +531,35 @@ export default function PlayerPage() {
 
     const claimed = encounter.claims || {};
     const pcs = (encounter.creatures || []).filter(
-      (c) => (c?.type || "PC") === "PC" && !claimed[c.id]
-    );
-    const already = (encounter.creatures || []).filter(
-      (c) => (c?.type || "PC") === "PC" && claimed[c.id]
+      (c) => (c?.type || "PC") === "PC"
     );
 
     return (
       <div style={styles.page}>
         <div style={styles.card}>
           <h2 style={styles.h2}>Select Your Character</h2>
-          {pcs.length === 0 && <p>No available player characters to claim.</p>}
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-            {pcs.map((c) => (
-              <button
-                key={c.id}
-                onClick={() => claimCreature(c.id)}
-                style={styles.primaryBtn}
-              >
-                {c.name}
-              </button>
-            ))}
-          </div>
+          {pcs.length === 0 && <p>No player characters found.</p>}
 
-          {already.length > 0 && (
-            <>
-              <div style={{ height: 8 }} />
-              <div
-                style={{
-                  display: "flex",
-                  flexWrap: "wrap",
-                  gap: 8,
-                  opacity: 0.65,
-                }}
-              >
-                {already.map((c) => (
-                  <button key={c.id} disabled style={styles.secondaryBtn}>
-                    {c.name} (claimed)
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            {pcs.map((c) => {
+              const isClaimed = !!claimed[c.id];
+
+              return (
+                <button
+                  key={c.id}
+                  onClick={() => claimCreature(c.id)}
+                  style={{
+                    ...styles.primaryBtn,
+                    opacity: isClaimed ? 0.8 : 1,
+                  }}
+                  title={isClaimed ? "Already joined before, click to rejoin/replace claim" : "Join as this character"}
+                >
+                  {c.name}
+                  {isClaimed ? " (rejoin)" : ""}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
     );
@@ -580,6 +592,51 @@ export default function PlayerPage() {
           </div>
 
           <div style={{ height: 12 }} />
+
+          <div
+            style={{
+              display: "flex",
+              gap: 8,
+              alignItems: "center",
+              marginTop: 12,
+              flexWrap: "wrap",
+            }}
+          >
+            <label style={{ fontWeight: 700 }}>
+              Initiative
+            </label>
+
+            <input
+              type="number"
+              value={initiativeInput}
+              onChange={(e) => setInitiativeInput(e.target.value)}
+              style={{
+                width: 90,
+                padding: "8px 10px",
+                borderRadius: 8,
+                border: "1px solid rgba(255,255,255,0.18)",
+                background: "rgba(255,255,255,0.08)",
+                color: "#fff",
+              }}
+            />
+
+            <button
+              type="button"
+              onClick={submitInitiative}
+              disabled={!socket?.connected}
+              style={{
+                padding: "8px 12px",
+                borderRadius: 10,
+                border: "1px solid rgba(255,255,255,0.15)",
+                background: "linear-gradient(180deg, rgba(90,140,250,0.9), rgba(60,90,210,0.9))",
+                color: "white",
+                cursor: socket?.connected ? "pointer" : "not-allowed",
+                opacity: socket?.connected ? 1 : 0.6,
+              }}
+            >
+              Set Initiative
+            </button>
+          </div>
 
           {/* Heal/Damage */}
           <div

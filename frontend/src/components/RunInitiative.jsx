@@ -5,6 +5,10 @@ import { io } from "socket.io-client";
 const RunInitiative = ({ creatures }) => {
   const newWindowRef = useRef(null);
 
+  const API_BASE =
+  process.env.REACT_APP_API_BASE ||
+  (window.location.port === "3001" ? "http://localhost:3000" : "");
+
   const openNewWindow = async () => {
     if (newWindowRef.current && !newWindowRef.current.closed) return;
 
@@ -29,14 +33,14 @@ const RunInitiative = ({ creatures }) => {
             .header{display:grid;grid-template-columns:1fr auto auto;align-items:center;gap:12px}
             .title{font-weight:800;font-size:18px;letter-spacing:.3px}
             .chip{font-weight:600;font-size:13px;color:var(--muted);padding:6px 10px;border:1px solid var(--line);border-radius:999px;background:rgba(255,255,255,.03)}
-            .list{overflow-y:auto;padding-right:6px;display:grid;gap:10px}
+            .list{overflow-y:auto;padding-right:6px;display:grid;gap:10px;max-height:calc(100vh - 80px);align-content:start}
             .row{display:grid;grid-template-columns:60px 1fr auto;grid-template-rows:auto auto;gap:10px 14px;padding:10px;border-radius:14px;border:1px solid var(--line);background:var(--panel);position:relative;box-shadow:0 10px 26px rgba(0,0,0,.35)}
             .row.active{outline:3px solid var(--active-outline);box-shadow:0 0 0 1px rgba(0,0,0,.35),0 12px 24px rgba(0,0,0,.55)}
             .row::before{content:"";position:absolute;inset:0;border-radius:14px;pointer-events:none;mix-blend-mode:screen;opacity:.85}
             .row.pc::before{background:linear-gradient(180deg,var(--pc-glow),transparent 60%)}
             .row.npc::before{background:linear-gradient(180deg,var(--npc-glow),transparent 60%)}
             .row.evil::before{background:linear-gradient(180deg,var(--evil-glow),transparent 60%)}
-            .portrait{grid-row:1 / span 2;width:60px;height:60px;border-radius:12px;background:#000 center/cover no-repeat;border:2px solid var(--line);box-shadow:inset 0 0 0 2px rgba(0,0,0,.35)}
+            .portrait{grid-row:1 / span 2;width:60px;height:60px;border-radius:12px;background-color:#fff;background-position:center;background-size:contain;background-repeat:no-repeat;border:2px solid var(--line);box-shadow:inset 0 0 0 2px rgba(0,0,0,.12);}
             .ring{position:relative}
             .ring.pc{box-shadow:0 0 0 2px var(--pc)}
             .ring.npc{box-shadow:0 0 0 2px var(--npc)}
@@ -70,7 +74,7 @@ const RunInitiative = ({ creatures }) => {
     newWindowRef.current.document.close();
 
     // Create encounter on server
-    const created = await fetch("/api/encounter", {
+    const created = await fetch(`${API_BASE}/api/encounter`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ dmPass: "secret123" }),
@@ -79,7 +83,7 @@ const RunInitiative = ({ creatures }) => {
     const { id, code, dmToken } = created || {};
 
     // Seed creatures
-    await fetch(`/api/encounter/${id}/creatures`, {
+    await fetch(`${API_BASE}/api/encounter/${id}/creatures`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ dmToken, creatures }),
@@ -96,7 +100,7 @@ const RunInitiative = ({ creatures }) => {
 // Path to creature images, relative to the root of the server
 const IMG_DIR = "/creatureimages/";
 const toTitle = (s) => s.replace(/\b\w/g, (m) => m.toUpperCase());
-const candidatesForName = (name) => {
+const candidatesForName = (name, preferGif = false) => {
   const raw = (name || "").trim();
   const variants = [
     raw,
@@ -104,10 +108,14 @@ const candidatesForName = (name) => {
     raw.toUpperCase(),
     toTitle(raw),
   ];
-  // de-dup and map to .png URLs
+
+  const extensions = preferGif ? [".gif", ".jpg"] : [".jpg"];
   const seen = new Set();
+
   return variants
-    .map((v) => `${ORIGIN}${IMG_DIR}${encodeURIComponent(v)}.png`)
+    .flatMap((v) =>
+      extensions.map((ext) => `${ORIGIN}${IMG_DIR}${encodeURIComponent(v)}${ext}`)
+    )
     .filter((u) => (seen.has(u) ? false : (seen.add(u), true)));
 };
 
@@ -140,24 +148,23 @@ const tryFirstThatLoads = (urls, onOk, onFail) => {
 };
 
 // portrait loader
-const setPortraitBg = (el, c, isEnemy, isRevealed) => {
+const setPortraitBg = (el, c, isEnemy, isRevealed, isActive) => {
+  const preferGif = isActive;
+
   if (isEnemy && !isRevealed) {
-    // Hidden enemies show "Unknown.*" (try case variants)
     tryFirstThatLoads(
-      candidatesForName("Unknown"),
+      candidatesForName("Unknown", preferGif),
       (u) => (el.style.backgroundImage = `url(${u})`),
-      () => (el.style.backgroundImage = "") // nothing found
+      () => (el.style.backgroundImage = "")
     );
     return;
   }
 
-  const primaryList = candidatesForName(imageNameFor(c));
-  const fallbackList = candidatesForName(fallbackBaseFor(c));
+  const primaryList = candidatesForName(imageNameFor(c), preferGif);
+  const fallbackList = candidatesForName(fallbackBaseFor(c), preferGif);
 
-  // Start with the first fallback guess immediately so it’s never blank
   el.style.backgroundImage = `url(${fallbackList[0]})`;
 
-  // Try to upgrade to the real portrait; else make sure a working fallback is set
   tryFirstThatLoads(
     primaryList,
     (u) => (el.style.backgroundImage = `url(${u})`),
@@ -165,7 +172,7 @@ const setPortraitBg = (el, c, isEnemy, isRevealed) => {
       tryFirstThatLoads(
         fallbackList,
         (u) => (el.style.backgroundImage = `url(${u})`),
-        () => {} // keep whatever is set
+        () => {}
       )
   );
 };
@@ -214,7 +221,7 @@ const setPortraitBg = (el, c, isEnemy, isRevealed) => {
         const portrait = doc.createElement("div");
         portrait.className = `portrait ring ${alnClass}`;
         const isRevealed = isActive || revealed[c.id || c.name] === true;
-        setPortraitBg(portrait, c, isEnemy, isRevealed);
+        setPortraitBg(portrait, c, isEnemy, isRevealed, isActive);
 
         // name
         const name = doc.createElement("div");
@@ -287,28 +294,24 @@ const setPortraitBg = (el, c, isEnemy, isRevealed) => {
       });
     }
 
-// Keep the currently-active row at the top of the scrollable list
+    // Keep the currently-active row at the top of the scrollable list
     function scrollActiveIntoView() {
+      const popup = newWindowRef.current;
+      if (!popup || popup.closed) return;
+
       const list = doc.getElementById("list");
       if (!list) return;
 
       const active = list.querySelector(".row.active");
       if (!active) return;
 
-      // account for list padding so the row really sits at the visible top
-      const paddingTop = parseFloat(doc.defaultView.getComputedStyle(list).paddingTop || "0") || 0;
+      popup.requestAnimationFrame(() => {
+        const freshActive = list.querySelector(".row.active");
+        if (!freshActive) return;
 
-      // where we WANT the scrollTop to be so the active row is at the top edge
-      const target = Math.max(0, active.offsetTop - paddingTop);
-
-      // don’t scroll past the bottom; clamp to the max possible
-      const maxScroll = Math.max(0, list.scrollHeight - list.clientHeight);
-      const desired = Math.min(target, maxScroll);
-
-      // avoid micro-jitters if we're basically already there
-      if (Math.abs(list.scrollTop - desired) > 4) {
-        list.scrollTo({ top: desired, behavior: "smooth" });
-      }
+        const targetTop = Math.max(0, freshActive.offsetTop - list.offsetTop);
+        list.scrollTop = targetTop;
+      });
     }
 
 
@@ -316,11 +319,10 @@ const setPortraitBg = (el, c, isEnemy, isRevealed) => {
     doc.body.style.background = `#0f1115 url(${ORIGIN}/Background/goldrush.gif) center/cover fixed no-repeat`;
 
     // ------------ Socket in the PARENT window ------------
-    const socket = io(window.location.origin, {
+    const socket = io(API_BASE || window.location.origin, {
       path: "/socket.io",
       auth: { role: "dm", encounterId: id, token: dmToken },
     });
-
 
     socket.on("connect", () => console.log("DM socket connected (parent)"));
 

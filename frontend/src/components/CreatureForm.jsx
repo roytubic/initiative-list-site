@@ -14,7 +14,7 @@ async function getJson(url) {
   return res.json();
 }
 
-export default function CreatureForm({ addCreatures }) {
+export default function CreatureForm({ addCreatures, addAllPCs }) {
   const [pcs, setPcs] = useState([]);
   const [npcs, setNpcs] = useState([]);
   const [monsters, setMonsters] = useState([]);
@@ -40,7 +40,7 @@ export default function CreatureForm({ addCreatures }) {
         const [pcRows, npcRows, monsterRows] = await Promise.all([
           getJson(`${API_BASE}/api/catalog/PC`),
           getJson(`${API_BASE}/api/catalog/NPC`),
-          getJson(`${API_BASE}/api/catalog/Monster`),
+          getJson(`${API_BASE}/api/monsters`),
         ]);
         setPcs(pcRows);
         setNpcs(npcRows);
@@ -60,13 +60,15 @@ export default function CreatureForm({ addCreatures }) {
       list.map((o) => ({
         value: String(o.id),
         label:
-          o.default_health != null ? `${o.name} (${o.default_health} HP)` : o.name,
+          o.default_health != null
+            ? `${o.name} (${o.default_health} HP${o.challenge_rating != null ? `, CR ${o.challenge_rating}` : ""})`
+            : o.name,
         data: o,
       })),
     [list]
   );
 
-const onAdd = () => {
+  const onAdd = () => {
     // must have either a selection OR a custom name
     const picked = selectedOpt?.data || null;
     const hasCustomName = !!nameOverride.trim();
@@ -96,6 +98,8 @@ const onAdd = () => {
           : Number(defaultHealth),
       tempHP: 0,
       conditions: [],
+      monsterIndex: type === "Monster" ? picked?.index || picked?.id || null : null,
+      challenge_rating: picked?.challenge_rating ?? null,
     };
 
     addCreatures(proto, qty);
@@ -105,6 +109,11 @@ const onAdd = () => {
     setInitiative("");
     setQty(1);
     // keep selection; user often adds multiples of different types
+  };
+
+  const onAddAllPCs = () => {
+    if (!Array.isArray(pcs) || pcs.length === 0) return;
+    addAllPCs(pcs);
   };
 
   const row = {
@@ -180,24 +189,45 @@ const onAdd = () => {
           <option>Neutral</option>
           <option>Evil</option>
         </select>
+        <button
+          onClick={onAddAllPCs}
+          type="button"
+          disabled={!pcs.length}
+          style={{
+            marginLeft: 0,
+            minWidth: 120,
+            padding: "8px 12px",
+            borderRadius: 10,
+            border: "1px solid rgba(255,255,255,0.15)",
+            background: "linear-gradient(180deg, rgba(50,180,120,0.9), rgba(30,130,90,0.9))",
+            color: "white",
+            cursor: pcs.length ? "pointer" : "not-allowed",
+            opacity: pcs.length ? 1 : 0.6,
+            flex: "0 0 auto",
+          }}
+        >
+          Add All PCs
+        </button>
 
         {/* Add button pinned to the right */}
         <button
           onClick={onAdd}
+          type="button"
           style={{
-            marginLeft: "auto",
             minWidth: 140,
+            marginLeft: "auto",
             padding: "8px 12px",
             borderRadius: 10,
             border: "1px solid rgba(255,255,255,0.15)",
             background: "linear-gradient(180deg, rgba(90,140,250,0.9), rgba(60,90,210,0.9))",
             color: "white",
             cursor: "pointer",
-            flex: "0 0 auto", 
+            flex: "0 0 auto",
           }}
         >
           Add Creature(s)
         </button>
+
       </div>
     </div>
   );
