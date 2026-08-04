@@ -11,17 +11,48 @@ let monsterCacheAt = 0;
 const CACHE_MS = 1000 * 60 * 60 * 24; // 24 hours
 
 async function fetchJson(url) {
-  const res = await fetch(url, {
-    headers: {
-      Accept: "application/json",
-    },
-  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
 
-  if (!res.ok) {
-    throw new Error(`GET ${url} failed with ${res.status}`);
+  try {
+    const res = await fetch(url, {
+      headers: {
+        Accept: "application/json",
+        "User-Agent": "initiative-list-site/1.0",
+      },
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      throw new Error(`GET ${url} failed with ${res.status}`);
+    }
+
+    return await res.json();
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function mapInBatches(items, batchSize, mapper) {
+  const results = [];
+
+  for (let i = 0; i < items.length; i += batchSize) {
+    const batch = items.slice(i, i + batchSize);
+
+    const batchResults = await Promise.allSettled(
+      batch.map(mapper)
+    );
+
+    for (const result of batchResults) {
+      if (result.status === "fulfilled") {
+        results.push(result.value);
+      } else {
+        console.error("Monster detail request failed:", result.reason);
+      }
+    }
   }
 
-  return res.json();
+  return results;
 }
 
 router.get("/", async (req, res) => {
@@ -32,8 +63,12 @@ router.get("/", async (req, res) => {
 
     const list = await fetchJson(MONSTER_LIST_URL);
 
-    const monsters = await Promise.all(
-      (list.results || []).map(async (monster) => {
+    const sourceMonsters = list.results || [];
+
+    const monsters = await mapInBatches(
+      sourceMonsters,
+      10,
+      async (monster) => {
         const detail = await fetchJson(`${API_ROOT}${monster.url}`);
 
         return {
@@ -46,24 +81,35 @@ router.get("/", async (req, res) => {
           challenge_rating: detail.challenge_rating ?? null,
           source: "dnd5eapi-2014-srd",
         };
-      })
+      }
     );
+
+    console.log(
+      `Loaded ${monsters.length} of ${sourceMonsters.length} monsters`
+    );
+
+    if (monsters.length === 0) {
+      throw new Error("No monster details could be loaded");
+    }
 
     monsters.sort((a, b) => a.name.localeCompare(b.name));
 
     monsterCache = monsters;
     monsterCacheAt = Date.now();
 
-    res.json(monsters);
+    return res.json(monsters);
   } catch (err) {
     console.error("Monster API fetch failed:", err);
 
     if (monsterCache) {
-        return res.json(monsterCache);
+      return res.json(monsterCache);
     }
 
-    return res.json([]);
-    }
+    return res.status(502).json({
+      error: "Monster API fetch failed",
+      message: err.message,
+    });
+  }
 });
 
 const detailCache = new Map();

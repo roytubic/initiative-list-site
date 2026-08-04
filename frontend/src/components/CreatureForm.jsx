@@ -27,6 +27,9 @@ export default function CreatureForm({ addCreatures, addAllPCs }) {
   const [alignment, setAlignment] = useState("Good");
   const [selectedOpt, setSelectedOpt] = useState(null);
 
+  const [monstersLoading, setMonstersLoading] = useState(true);
+  const [monsterError, setMonsterError] = useState(null);
+
   // Defaults for alignment by type:
   // PC -> Good, NPC -> Good (green), Monster -> Evil
   useEffect(() => {
@@ -34,22 +37,41 @@ export default function CreatureForm({ addCreatures, addAllPCs }) {
     setSelectedOpt(null); // reset picker when switching list
   }, [type]);
 
-  useEffect(() => {
-    (async () => {
-      try {
-        const [pcRows, npcRows, monsterRows] = await Promise.all([
-          getJson(`${API_BASE}/api/catalog/PC`),
-          getJson(`${API_BASE}/api/catalog/NPC`),
-          getJson(`${API_BASE}/api/monsters`),
-        ]);
-        setPcs(pcRows);
-        setNpcs(npcRows);
-        setMonsters(monsterRows);
-      } catch (e) {
-        console.error("Catalog fetch failed:", e);
-      }
-    })();
-  }, []);
+useEffect(() => {
+  const loadCatalogs = async () => {
+    setMonstersLoading(true);
+    setMonsterError(null);
+
+    const results = await Promise.allSettled([
+      getJson(`${API_BASE}/api/catalog/PC`),
+      getJson(`${API_BASE}/api/catalog/NPC`),
+      getJson(`${API_BASE}/api/monsters`),
+    ]);
+
+    if (results[0].status === "fulfilled") {
+      setPcs(results[0].value);
+    } else {
+      console.error("PC catalog failed:", results[0].reason);
+    }
+
+    if (results[1].status === "fulfilled") {
+      setNpcs(results[1].value);
+    } else {
+      console.error("NPC catalog failed:", results[1].reason);
+    }
+
+    if (results[2].status === "fulfilled") {
+      setMonsters(results[2].value);
+    } else {
+      console.error("Monster catalog failed:", results[2].reason);
+      setMonsterError(results[2].reason.message);
+    }
+
+    setMonstersLoading(false);
+  };
+
+  loadCatalogs();
+}, []);
 
   const list = useMemo(() => {
     return type === "PC" ? pcs : type === "NPC" ? npcs : monsters;
@@ -145,12 +167,18 @@ export default function CreatureForm({ addCreatures, addAllPCs }) {
 
         {/* Searchable picker (substring match) */}
         <div style={{ flex: "1 1 320px", minWidth: 260, maxWidth: "100%" }}>
-          <SearchableSelect
-            options={options}
-            value={selectedOpt}
-            onChange={setSelectedOpt}
-            placeholder="Type to search…"
-          />
+        <SearchableSelect
+          options={options}
+          value={selectedOpt}
+          onChange={setSelectedOpt}
+          placeholder={
+            type === "Monster" && monstersLoading
+              ? "Loading monsters…"
+              : type === "Monster" && monsterError
+                ? "Monster list failed to load"
+                : "Type to search…"
+          }
+        />
         </div>
 
         {/* Init / Qty */}
