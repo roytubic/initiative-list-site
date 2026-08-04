@@ -25,7 +25,7 @@ npm run seed
 
 To deploy to fly.io:
 fly auth login
-fly apps create initiative-tracker\
+fly apps create initiative-tracker
 fly volumes create data --region syd --size 1 --app initiative-tracker
 fly deploy --app initiative-tracker
 fly open --app initiative-tracker
