@@ -34,11 +34,12 @@ if (force) {
 const catalog = require("./catalog");
 
 const characters = [
-  { name: 'Jeff', health: 73 },
-  { name: 'Tel', health: 95 },
-  { name: 'Jhaz', health: 62 },
-  { name: 'Tharion', health: 104 },
-  { name: 'Morthos', health: 83 },
+  { name: 'Jeff', health: 87 },
+  { name: 'Tel', health: 113 },
+  { name: 'Rafto', health: 100 },
+  { name: 'Jhaz', health: 84 },
+  { name: 'Tharion', health: 100 },
+  { name: 'Morthos', health: 99 },
 ];
 
 const npcs = [
@@ -59,7 +60,7 @@ const npcs = [
   { name: 'Boar', health: 22 },
   { name: 'Elk', health: 45 },
   { name: 'Carnex', health: 123 },
-  { name: 'Druandin', health: 162 },
+  { name: 'Druandin', health: 225 },
 ];
 
 // const monsters = [
