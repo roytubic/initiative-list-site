@@ -1,12 +1,10 @@
 # initiative-list-site
 
 Run backend:
-cd ../backend
-npm install
-DB_PATH=./db/catalog.db npm run seed
-npm run seed
-PORT=3001
-npm start
+cd ./backend && \
+rm -f ./db/catalog.db ./db/catalog.db-wal ./db/catalog.db-shm && \
+DB_PATH=./db/catalog.db npm run seed && \
+DB_PATH=./db/catalog.db PORT=3001 npm start
 
 (In a second terminal)
 Run frontend:
@@ -26,8 +24,8 @@ npm run seed
 To deploy to fly.io:
 fly auth login
 fly apps create initiative-tracker
-fly volumes create data --region syd --size 1 --app initiative-tracker
-fly deploy --app initiative-tracker
+fly volumes create data --region sin --size 1 --app initiative-tracker
+fly deploy --app initiative-tracker --no-cache --ha=false 
 fly open --app initiative-tracker
 fly logs --app initiative-tracker
 
